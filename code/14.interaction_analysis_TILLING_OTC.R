@@ -502,7 +502,8 @@ gg_ratio_list[[1]]
 ggsave("results/Interaction_effect_ratio.png", plot = gg_ratio_list[[1]], dpi = 600)
 ggsave("results/Interaction_effect_ratio.svg", plot = gg_ratio_list[[1]], dpi = 600)
 
-gg_diff_list[[1]]
+gg_diff_list[[1]] 
+
 ggsave("results/Interaction_effect_difference.png", plot = gg_diff_list[[1]], dpi = 600)
 ggsave("results/Interaction_effect_difference.svg", plot = gg_diff_list[[1]], dpi = 600)
 

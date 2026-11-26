@@ -182,9 +182,10 @@ sorensen_df <- bind_rows(list_sorensen_df) |>
 # Abundance matrix at treatment level (4 dots : 4 replicates per treatment)
 
 species_ab_treatment <- flora_abrich |> 
+  filter(sampling != "0") |> 
   group_by(code, plot, treatment) |> 
   summarise(abundance = mean(abundance_s, na.rm = T),
-            .groups = "drop_last") |> 
+            .groups = "drop_last") |>
   ungroup() |> 
   mutate(id_treat_plot = paste0(as.character(treatment), "/" , as.character(plot)))
 
@@ -270,7 +271,7 @@ gg_sp_comp_dynamics
 #ggsave("results/NMDS_sp_composition_dyn.png", plot = gg_sp_comp_dynamics, dpi = 600)
 
 gg_sp_comp_treatment
-#ggsave("results/NMDS_sp_composition_agg.png", plot = gg_sp_comp_treatment, dpi = 600)
+ggsave("results/NMDS_sp_composition_agg.png", plot = gg_sp_comp_treatment, dpi = 600)
 
 
 
@@ -354,147 +355,128 @@ sp_wide_plot |> write.csv("data/processed_data/relative_abudance_species_time.cs
 
 
 
-###### Integratting Abundance matrix at sampling level within NMDS at treatment level
 
-{
-  sp_wide_sampling <- species_ab_sampling |>
-    pivot_wider(id_cols = c(sampling, date, treatment, id),
+##############################################################################
+#### SPECIES COMPOSITION DIFFERENCES AT PLOT X SAMPLING LEVEL ###########################
+##############################################################################
+
+species_ab_plot <- flora_abrich |> 
+  select(date, code, sampling, plot, treatment, family, genus_level, species_level, abundance_s) |> 
+  mutate(id = paste0(treatment, "/", sampling, "/", plot)) |> 
+  filter(!(sampling == "1" & treatment %in% c("p", "wp"))) # Removing wp and p from sampling 1 because there is no information
+
+
+# Initialize a list to store NMDS results
+samps <- sort(unique(species_ab_plot$sampling))
+nmds_list <- list()
+stress_values <- data.frame()
+
+for (i in seq_along(samps)) {
+  # Filter for each sampling event
+  sp_wide_subset <- species_ab_plot |>
+    filter(sampling == samps[i]) |>
+    pivot_wider(id_cols = c(sampling, date, treatment, plot),
                 names_from = code,
-                values_from = abundance,
-                values_fill = list(abundance = 0)) |> 
-    ungroup() |> 
-    as_tibble()
+                values_from = abundance_s,
+                values_fill = list(abundance = 0))|>
+    mutate(across(everything(), ~ replace_na(., 0)))
   
-  abundance_data_sampling <- sp_wide_sampling |> 
-    select(-treatment, -sampling, -date, -id)
+  # Prepare abundance data
+  abundance_data_subset <- sp_wide_subset |> select(-treatment, -sampling, -date, -plot)
   
-  # Optional step in which I transform abundance data sampling in Hellinger abundances
-  abundance_data_sampling_hellinger <- vegan::decostand(abundance_data_sampling, method = "hellinger")
-  
-  abundance_list <- list(abundance_data_sampling, abundance_data_sampling_hellinger)
-  
-  distance_matrix_sampling_bc <- vegan::vegdist(as.data.frame(abundance_list[[i]]), method = "bray")
-  
-  
-  # 1. Alinear las matrices para que tengan exactamente las mismas especies
-  all_species <- unique(c(colnames(abudance_data_treatment), colnames(abundance_data_sampling)))
-  
-  align_columns <- function(df, cols) {
-    missing_cols <- setdiff(cols, colnames(df))
-    if(length(missing_cols) > 0) {
-      df[missing_cols] <- 0
-    }
-    return(df[, cols]) # Ordena las columnas de forma consistente
+  # Compute Bray-Curtis distance
+  if (nrow(abundance_data_subset) > 1) {  # Avoid NMDS failure for single-row cases
+    distance_matrix_bc <- vegan::vegdist(abundance_data_subset, method = "bray")
+    
+    # Run NMDS
+    nmds_result <- metaMDS(distance_matrix_bc, k = 2, trymax = 250, maxit = 999)
+    
+    # Store NMDS scores and stress values
+    nmds_df_temp <- data.frame(
+      NMDS1 = nmds_result$points[, 1],
+      NMDS2 = nmds_result$points[, 2],
+      treatment = sp_wide_subset$treatment,
+      sampling = sp_wide_subset$sampling,
+      plot = sp_wide_subset$plot,
+      date = sp_wide_subset$date
+    )
+    
+    # Store stress values
+    stress_values <- rbind(stress_values, data.frame(sampling = samps[i], stress = round(nmds_result$stress, 3)))
+    
+    # Store NMDS results
+    nmds_list[[i]] <- nmds_df_temp
   }
-  
-  abudance_data_treatment_aligned <- align_columns(abudance_data_treatment, all_species)
-  abundance_data_sampling_aligned <- align_columns(abundance_data_sampling, all_species)
-  
-  # (Opcional) Si decides aplicar la transformación Hellinger, hazlo aquí para ambas matrices:
-  # abudance_data_treatment_aligned <- vegan::decostand(abudance_data_treatment_aligned, method = "hellinger")
-  # abundance_data_sampling_aligned <- vegan::decostand(abundance_data_sampling_aligned, method = "hellinger")
-  
-  
-  # 2. Ejecutar el NMDS base usando la matriz de tratamientos alineada
-  distance_matrix_treatment_bc <- vegan::vegdist(abudance_data_treatment_aligned, method = "bray")
-  nmds_bc_treatment <- vegan::metaMDS(distance_matrix_treatment_bc, k = 2, trymax = 250, maxit = 999)
-  
-  
-  # -------------------------------------------------------------------------
-  # PASO 1: NMDS BASE (Espacial - 16 parcelas)
-  # -------------------------------------------------------------------------
-  distance_matrix_treatment_bc <- vegan::vegdist(abudance_data_treatment_aligned, method = "bray")
-  nmds_bc_treatment <- vegan::metaMDS(distance_matrix_treatment_bc, k = 2, trymax = 250, maxit = 999)
-  
-  # Dataframe con los 16 puntos grandes y base para las elipses
-  nmds_df_treatment <- data.frame(
-    NMDS1 = nmds_bc_treatment$points[, 1],
-    NMDS2 = nmds_bc_treatment$points[, 2],
-    treatment = sp_wide_treatment$treatment,
-    id_treat_plot = sp_wide_treatment$id_treat_plot
-  )
-  
-  
-  # -------------------------------------------------------------------------
-  # PASO 2: PROYECCIÓN TEMPORAL (Temporal - 82 puntos)
-  # -------------------------------------------------------------------------
-  # A. Calcular coordenadas de las especies cruzando con el NMDS de 16 parcelas
-  spp_scores <- as.matrix(vegan::wascores(nmds_bc_treatment$points, abudance_data_treatment_aligned))
-  
-  # B. Abundancias relativas de los 82 muestreos
-  new_abund <- data.matrix(abundance_data_sampling_aligned)
-  new_abund_rel <- sweep(new_abund, 1, rowSums(new_abund, na.rm = TRUE), "/")
-  new_abund_rel[is.na(new_abund_rel)] <- 0 
-  
-  # C. Multiplicación matricial (proyección inicial con encogimiento)
-  sampling_projected_scores <- new_abund_rel %*% spp_scores
-  
-  # D. CORRECCIÓN DE ENCOGIMIENTO (Factor de expansión)
-  factor_expansion <- sd(nmds_bc_treatment$points) / sd(sampling_projected_scores)
-  sampling_projected_scores <- sampling_projected_scores * factor_expansion
-  
-  # E. Dataframe de los 82 puntos proyectados (líneas y puntos pequeños)
-  nmds_df_sampling_projected <- data.frame(
-    NMDS1 = sampling_projected_scores[, 1],
-    NMDS2 = sampling_projected_scores[, 2],
-    treatment = sp_wide_sampling$treatment,
-    sampling = sp_wide_sampling$sampling,
-    date = sp_wide_sampling$date
-  ) |> 
-    dplyr::arrange(sampling) # Vital para que las líneas temporales tengan sentido
-  
-  
-  # -------------------------------------------------------------------------
-  # PASO 3: GRAFICAR (Integrando ambas escalas)
-  # -------------------------------------------------------------------------
-  ggplot() +
-    
-    # --- CAPA 1: ELIPSES ESPACIALES (16 parcelas) ---
-    stat_ellipse(data = nmds_df_treatment, 
-                 aes(x = NMDS1, y = NMDS2, fill = treatment, color = treatment),
-                 geom = "polygon", alpha = 0.12, show.legend = FALSE, level = 0.95) + 
-    
-    # --- CAPA 2: TRAYECTORIAS TEMPORALES (4 líneas base = treatment) ---
-    geom_path(data = nmds_df_sampling_projected,
-              aes(x = NMDS1, y = NMDS2, color = treatment, group = treatment),
-              linewidth = 0.5, alpha = 0.3) +  
-    
-    # --- CAPA 3: PUNTOS TEMPORALES (Los 82 muestreos) ---
-    geom_point(data = nmds_df_sampling_projected, 
-               aes(x = NMDS1, y = NMDS2, color = treatment),
-               size = 1.5, alpha = 0.6) +
-    
-    # --- CAPA 4: ETIQUETAS DE TIEMPO (Solo algunos samplings) ---
-    geom_text_repel(data = nmds_df_sampling_projected,
-                    aes(x = NMDS1, y = NMDS2, color = treatment, 
-                        label = case_when(
-                          sampling %in% c(0, 2, 10, 15, 20) ~ as.character(sampling), 
-                          TRUE ~ NA_character_
-                        )),
-                    max.overlaps = 12, size = 3.5, show.legend = FALSE) +
-    
-    # --- CAPA 5: CENTROIDES REALES (Las 16 parcelas del experimento) ---
-    geom_point(data = nmds_df_treatment, 
-               aes(x = NMDS1, y = NMDS2, fill = treatment), 
-               shape = 21, size = 5, color = "black", stroke = 1, show.legend = TRUE) +
-    
-    # --- REFERENCIAS Y ESTÉTICA ---
-    geom_hline(yintercept = 0, color = "gray52", linetype = "dashed") +
-    geom_vline(xintercept = 0, color = "gray52", linetype = "dashed") +
-    
-    scale_color_manual(values = palette_CB, 
-                       labels = c("c" = "Control", "w" = "Warmed-only", 
-                                  "p" = "Perturbed-only", "wp" = "Combined")) +
-    scale_fill_manual(values = palette_CB, guide = "none") +
-    
-    labs(
-      subtitle = paste0("Stress = ", round(nmds_bc_treatment$stress, 3)),
-      x = "NMDS1", y = "NMDS2", color = "Tratamiento"
-    ) +
-    theme1
-  
 }
 
+# Combine NMDS results into one dataframe
+nmds_df_1x1sampling <- bind_rows(nmds_list)
+
+# Merge stress values into NMDS dataframe
+nmds_df_1x1sampling <- left_join(nmds_df_1x1sampling, stress_values, by = "sampling")
+
+nmds_df_1x1sampling <- nmds_df_1x1sampling |> 
+  mutate(date_sampling = as.factor(date))
+
+# Create NMDS plot with stress values in facet labels
+
+
+gg_samplings <- 
+    ggplot(nmds_df_1x1sampling, aes(x = NMDS1, y = NMDS2, color = treatment, fill = treatment, shape = treatment)) +
+    #facet_wrap(~ paste0(sampling, " (Stress = ", stress, ")"), ncol = 5, nrow = 5) +
+    facet_wrap(~ date_sampling, ncol = 5, nrow = 5, scales = "free") + 
+    geom_hline(aes(yintercept = 0), color = "black", linetype = "dashed") +
+    geom_vline(aes(xintercept = 0), color = "black", linetype = "dashed") +
+
+  stat_ellipse(geom = "polygon", aes(fill = treatment),
+               alpha = 0.12, show.legend = FALSE, level = 0.95) +
+  geom_point(size = 2, alpha = 0.8) +
+    labs(
+      x = "NMDS1",
+      y = "NMDS2"
+    ) +
+    
+  scale_fill_manual(values = palette_CB, 
+                    labels = c("c" = "Control", "w" = "Warmed-only", 
+                               "p" = "Perturbed-only", "wp" = "Combined")) +
+  
+  scale_color_manual(values = palette_CB,
+                     labels = c("c" = "Control", "w" = "Warmed-only", 
+                                "p" = "Perturbed-only", "wp" = "Combined")) +
+  
+  scale_shape_manual(values = c("c"  = 21,  # Circle
+                                "w"  = 22,  # Square
+                                "p"  = 24,  # Triangle
+                                "wp" = 23), # Rhombus
+                     labels = c("c" = "Control", "w" = "Warmed-only", 
+                                "p" = "Perturbed-only", "wp" = "Combined")) +
+  
+  labs(
+    x = "NMDS1", y = "NMDS2", 
+    fill = NULL, color = NULL, shape = NULL) +
+  theme1 + 
+    theme(
+      legend.position = "bottom",
+      strip.text = element_text(size = 12, face = "bold"), # Adjust facet label size
+      axis.text.y = element_text(size = 10), 
+      axis.text.x = element_text(size = 10), 
+    
+      axis.title.x = element_text(size = 15),
+      axis.title.y = element_text(size = 15),
+      #legend.axis.line = element_text(size = 12)
+    ) 
+    
+   
+ 
+
+
+ 
+  print(gg_samplings)
+  print(stress_values)
+  mean(stress_values$stress)
+  sd(stress_values$stress)
+
+ggsave("results/species_composition_allsamplings.png", plot = gg_samplings, dpi = 600)
 
 
 
