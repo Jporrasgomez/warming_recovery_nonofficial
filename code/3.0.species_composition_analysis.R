@@ -108,7 +108,7 @@ ggarrange(
   ncol = 2, nrow = 2)
 
 
-#As a rule of thumb literature has identified the following cut-off values for stress-level:
+#Stress-level of NMDS:
 #  
 #  Higher than 0.2 is poor (risks for false interpretation).
 #0.1 - 0.2 is fair (some distances can be misleading for interpretation).
@@ -116,73 +116,17 @@ ggarrange(
 #Less than 0.05 is excellent (this can be rare).
 
 
-## SORENSEN 
-
-list_sorensen <- list()
-list_sorensen_df <- list()
-samps <- sort(unique(flora_abrich$sampling))
-
-for(i in 1:length(samps)){
-  
-  sp_wide <- species_ab_sampling |> 
-    filter(sampling == samps[i]) |> 
-    pivot_wider(id_cols = c(sampling, date, treatment, id),
-                names_from = code,
-                values_from = abundance,
-                values_fill = list(abundance = 0)) |> 
-    ungroup() |> 
-    as_tibble()
-  
-  
-  abundance_data <- sp_wide |>
-    select(-treatment, -sampling, -date, -id)
-  
-  sorensen <- vegdist(abundance_data, method = "bray", binary = TRUE)
-  sorensen <- as.matrix(sorensen)  
-  rownames(sorensen) <- sp_wide$id
-  colnames(sorensen) <- sp_wide$id
-  sorensen[upper.tri(sorensen)] <- NA
-  
-  sorensen_df <- sorensen |> 
-    as.data.frame() |>
-    rownames_to_column(var = "row_name") |>
-    pivot_longer(-row_name, names_to = "col_name", values_to = "value") |> 
-    filter(!is.na(value))
-  
-  list_sorensen[[i]] <- sorensen
-  list_sorensen_df[[i]] <- sorensen_df
-  
-  
-}
-
-
-
-sorensen_df <- bind_rows(list_sorensen_df) |> 
-  filter(!value == "0") |>
-  separate(col_name, into = c("treatment_x", "sampling_x"), sep = "/") |>
-  separate(row_name, into = c("treatment_y", "sampling_y"), sep = "/") |> 
-  select(-sampling_x) |> 
-  rename(sampling = sampling_y) |> 
-  mutate(sampling = factor(as.numeric(sampling), levels = sort(unique(as.numeric(sampling))))) |> 
-  arrange(sampling) |> 
-  mutate(comparison = paste0(treatment_x, "-", treatment_y)) |> 
-  select(-treatment_x, -treatment_y) |> 
-  mutate(comparison = ifelse(comparison == "p-c", "c-p", comparison),
-         comparison = ifelse(comparison == "w-c", "c-w", comparison),
-         comparison = ifelse(comparison == "wp-c", "c-wp", comparison))
-
-
 
 
 
 ##############################################################################
-#### 1. SPECIES COMPOSITION DIFFERENCES AT SAMPLING LEVEL #######################
+#### 1. SPECIES COMPOSITION DIFFERENCES AT TREATMENT LEVEL #######################
 ##############################################################################
 
 # Abundance matrix at treatment level (4 dots : 4 replicates per treatment)
 
 species_ab_treatment <- flora_abrich |> 
-  filter(sampling != "0") |> 
+  filter(sampling != "0") |>  # Post-disturbance samplings
   group_by(code, plot, treatment) |> 
   summarise(abundance = mean(abundance_s, na.rm = T),
             .groups = "drop_last") |>
@@ -206,8 +150,11 @@ abundance_data_treatment_hellinger <- vegan::decostand(abudance_data_treatment, 
 
 
 abundance_treatment_list <- list(abudance_data_treatment, abundance_data_treatment_hellinger)
-# Compute Bray-Curtis distance matrix
+# Compute Bray-Curtis distance matrix: i = 1
+# Compute with  Hellinger transformation: i = 2
  i = 1
+ 
+ 
 distance_matrix_treatment_bc <- vegan::vegdist(as.data.frame(abundance_treatment_list[[i]]), method = "bray")
 
 # Run NMDS (2 dimensions, 100 tries)
@@ -288,20 +235,17 @@ ggsave("results/NMDS_sp_composition_agg.png", plot = gg_sp_comp_treatment, dpi =
 ########### 1.2. STATISTICAL ANALYSIS: PERMANOVA ##########################
 
 adonis_treatment <- adonis2(
-  distance_matrix_treatment_bc ~ treatment,  # puedes agregar más variables si quieres
-  data = sp_wide_treatment,                 # debe tener las variables explicativas
-  permutations = 999,                      # número de permutaciones
+  distance_matrix_treatment_bc ~ treatment,  
+  data = sp_wide_treatment,                 
+  permutations = 999,                      
   method = "bray"
 )
 
-# Mostrar resultados
 print(adonis_treatment)
- # R2 reflects how much variance the treatment explain
 adonis_treatment$`Pr(>F)`[1]
-adonis_treatment$R2[1]
+adonis_treatment$R2[1] # R2 reflects how much variance the treatment explain
 
-# Dispersion test. It is recommended that dispersion is similar within treatments
-# aka, dispersion test is non-significant
+# Dispersion test
 bd <- betadisper(distance_matrix_treatment_bc, sp_wide_treatment$treatment)
 
 test_dispersion <- permutest(bd) 
@@ -315,13 +259,12 @@ TukeyHSD(bd)  # Differences of dispersion across treatment comparisons
 
 library(pairwiseAdonis)
 
-# Ejecutamos las comparaciones por pares
+# Pairwise comparisons
 pw_adonis <- pairwise.adonis(
-  x           = distance_matrix_treatment_bc,                 # tu matriz de distancias Hellinger–Bray
-  factors     = sp_wide_treatment$treatment,  # factor con los cuatro tratamientos
-  perm        = 999,                         # número de permutaciones
-  p.adjust.m  = "BH"                         # corrección de p por Benjamini–Hochberg
-)
+  x           = distance_matrix_treatment_bc,           
+  factors     = sp_wide_treatment$treatment,  
+  perm        = 999,                         
+  p.adjust.m  = "BH")                        
 
 print(pw_adonis)
 
@@ -352,6 +295,61 @@ sp_wide_plot |> write.csv("data/processed_data/relative_abudance_species_time.cs
 
 
 
+############### SORENSEN  ################################
+
+list_sorensen <- list()
+list_sorensen_df <- list()
+samps <- sort(unique(flora_abrich$sampling))
+
+for(i in 1:length(samps)){
+  
+  sp_wide <- species_ab_sampling |> 
+    filter(sampling == samps[i]) |> 
+    pivot_wider(id_cols = c(sampling, date, treatment, id),
+                names_from = code,
+                values_from = abundance,
+                values_fill = list(abundance = 0)) |> 
+    ungroup() |> 
+    as_tibble()
+  
+  
+  abundance_data <- sp_wide |>
+    select(-treatment, -sampling, -date, -id)
+  
+  sorensen <- vegdist(abundance_data, method = "bray", binary = TRUE)
+  sorensen <- as.matrix(sorensen)  
+  rownames(sorensen) <- sp_wide$id
+  colnames(sorensen) <- sp_wide$id
+  sorensen[upper.tri(sorensen)] <- NA
+  
+  sorensen_df <- sorensen |> 
+    as.data.frame() |>
+    rownames_to_column(var = "row_name") |>
+    pivot_longer(-row_name, names_to = "col_name", values_to = "value") |> 
+    filter(!is.na(value))
+  
+  list_sorensen[[i]] <- sorensen
+  list_sorensen_df[[i]] <- sorensen_df
+  
+  
+}
+
+
+
+sorensen_df <- bind_rows(list_sorensen_df) |> 
+  filter(!value == "0") |>
+  separate(col_name, into = c("treatment_x", "sampling_x"), sep = "/") |>
+  separate(row_name, into = c("treatment_y", "sampling_y"), sep = "/") |> 
+  select(-sampling_x) |> 
+  rename(sampling = sampling_y) |> 
+  mutate(sampling = factor(as.numeric(sampling), levels = sort(unique(as.numeric(sampling))))) |> 
+  arrange(sampling) |> 
+  mutate(comparison = paste0(treatment_x, "-", treatment_y)) |> 
+  select(-treatment_x, -treatment_y) |> 
+  mutate(comparison = ifelse(comparison == "p-c", "c-p", comparison),
+         comparison = ifelse(comparison == "w-c", "c-w", comparison),
+         comparison = ifelse(comparison == "wp-c", "c-wp", comparison))
+
 
 
 
@@ -372,9 +370,8 @@ nmds_list <- list()
 stress_values <- data.frame()
 
 for (i in seq_along(samps)) {
-  # Filter for each sampling event
   sp_wide_subset <- species_ab_plot |>
-    filter(sampling == samps[i]) |>
+    filter(sampling == samps[i]) |>    # Filter for each sampling event
     pivot_wider(id_cols = c(sampling, date, treatment, plot),
                 names_from = code,
                 values_from = abundance_s,
